@@ -87,7 +87,7 @@ def test_fatiar_nenhum_fragmento_minusculo():
 
 
 def test_fatiar_ultimo_bloco_pequeno_vai_para_o_vizinho():
-    paragrafos = ["# Registro", "x" * 1150, "y" * 40]
+    paragrafos = ["# Registro", "x" * (rc.CHUNK_SIZE - 100), "y" * 40]
     pedacos = rc._fatiar("\n\n".join(paragrafos))
     assert len(pedacos) == 1
     assert pedacos[0].endswith("y" * 40)
@@ -112,3 +112,13 @@ def test_montar_chunks_do_corpus_real():
     tabelas = {c.metadata["Tabela"] for c in chunks}
     assert {"Magias", "Ameaças", "Regras"} <= tabelas
     assert all(c.metadata["Fonte"] and c.metadata["Tabela"] for c in chunks)
+
+
+def test_montar_chunks_continuacao_leva_o_nome():
+    if shutil.which("node") is None or not os.path.isdir(rc.PASTA_DADOS):
+        pytest.skip("Node ou ../aTormenta/data indisponivel")
+    chunks = rc.montar_chunks(verbose=False)
+    continuacoes = [c for c in chunks if "(continuação)" in c.page_content.split("\n", 2)[1]]
+    assert len(continuacoes) > 500  # com CHUNK_SIZE=900 centenas de registros fatiam
+    assert all(c.page_content.split("\n", 2)[1] == f"# {c.metadata['Nome']} (continuação)"
+               for c in continuacoes)

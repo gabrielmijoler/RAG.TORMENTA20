@@ -1,13 +1,13 @@
 """Parent-child: o chunk FILHO recuperado e expandido ao registro PAI completo.
 
-Motivo (mq5): o fatiamento (CHUNK_SIZE=3500) corta registros grandes e o
+Motivo (mq5): o fatiamento (CHUNK_SIZE=900) corta registros grandes e o
 groundedness compara a citação com o FILHO no contexto — a resposta citando
 o registro inteiro (correto) "fica de fora" e vira TABELA_FORA. Expandir o
 filho ao pai DURANTE a recuperação devolve o texto integral sem reindexar o
 Qdrant (o payload já carrega arquivo/export/id).
 
 Decisões do plano:
-- teto `EXPANSAO_PAI_MAX = 15_000` chars (98% dos 493 pais medidos cabem);
+- teto `EXPANSAO_PAI_MAX = 6_000` chars (95% dos registros medidos cabem);
 - `_REGISTRO_PAI` vazio = no-op bit a bit (A/B das 61 clássicas intacto);
 - deduplicação: 2 filhos do mesmo pai -> UMA cópia do pai no contexto;
 - expansão ANTES de `_diversificar` (herda o relevance_score do rerank);
@@ -55,6 +55,18 @@ def registro_pai():
     yield rc._REGISTRO_PAI
     rc._REGISTRO_PAI.clear()
     rc._REGISTRO_PAI.update(original)
+
+
+def test_continuacao_com_cabecalho_nome_expande_ao_pai(registro_pai):
+    """Chunk 2..N leva `# Nome (continuação)`; a expansão o ignora ao ancorar."""
+    pai = "# Bola de Fogo\n\n" + "Linha de regra. " * 200
+    registro_pai[rc._chave_pai(METADATA_FILHO)] = pai
+    prefixo = "[Magias > Tormenta20 - Jogo do Ano]\n"
+    trecho = pai[1000:1500]
+    filho = _filho(prefixo + rc._CABECALHO_CONTINUACAO.format(nome="Bola de Fogo") + trecho)
+    saida = rc._expandir_pais([filho])
+    assert saida[0].page_content == prefixo + pai
+    assert rc.ULTIMA_EXPANSAO["chave_divergente"] == 0
 
 
 # ---------- _chave_pai ----------
@@ -304,7 +316,8 @@ def test_montar_chunks_real_expande_pequeno_e_grande(registro_pai):
             continue
         prefixo = (f"[{doc.metadata.get('Tabela', '')} > "
                    f"{doc.metadata.get('Fonte', '')}]\n")
-        corpo = doc.page_content.removeprefix(prefixo)
+        corpo = doc.page_content.removeprefix(prefixo).removeprefix(
+            rc._CABECALHO_CONTINUACAO.format(nome=doc.metadata["Nome"]))
         alvo = corpo.strip()
         if not alvo or pai.find(alvo[:80]) < 0:
             continue  # sanidade: filho precisa existir no próprio pai

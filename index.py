@@ -29,7 +29,6 @@ from rag_core import (
     exigir_citacoes,
     linha_ground,
     precisa_de_historico,
-    reformulacao_valida,
     reformular_pergunta,
     trocar_modelo,
 )
@@ -40,6 +39,8 @@ V2_LIGADO = os.environ.get("ARQUITETURA", "").strip().lower() == "v2"
 SINAIS_LIGADO = os.environ.get("SINAIS", "").strip().lower() in ("1", "true", "sim", "on")
 if V2_LIGADO:
     from rag_v2.dicionario import do_corpus
+    from rag_v2.equivalencias import expandir, extrair
+    from rag_v2.escopo import escolher, opcoes
     from rag_v2.integracao import bloco_dicas, descrever, usar_v2
     from rag_v2.leitura import ler
     from rag_v2.recuperacao import indexar_registros, recuperar_v2
@@ -81,14 +82,21 @@ cadeia = rag_core.montar_cadeia_resposta(SYSTEM_PROMPT, llm, com_historico=True)
 
 # v2 (ARQUITETURA=v2): analisador de pergunta sem LLM. Com v1 (padrão) nada
 # disso é montado e o chat segue exatamente como antes.
+BM25_K_V2 = 20   # candidatos lexicais por busca no caminho v2 (a v1 segue com 3)
 if V2_LIGADO:
     print("Arquitetura v2: montando o dicionário de nomes do corpus...")
     dicionario_v2 = do_corpus()
     registros_v2 = indexar_registros(chunks)
+    # Siglas que o próprio livro define (PM = pontos de mana, PV = pontos de vida): a busca
+    # por vetor não as liga, então a pergunta é expandida nos dois sentidos.
+    equivalencias_v2 = extrair(d.page_content for d in chunks)
+    print(f"  equivalências do livro: {sorted(' = '.join(sorted(g)) for g in equivalencias_v2)}")
+    # BM25 com k=3 só trazia 3 lexicais; com mais, quem escreve "recupera ... PM" literal entra.
+    retriever_comprimido.base_retriever.retrievers[1].k = BM25_K_V2
     # Ficha (classe, raça, nível, itens) e foco (última entidade) da sessão v2.
     sessao = Sessao()
 else:
-    dicionario_v2, registros_v2, sessao = None, None, None
+    dicionario_v2, registros_v2, sessao, equivalencias_v2 = None, None, None, ()
 # Última leitura e telemetria da recuperação v2 (mostradas pelo /entendi).
 ultima_leitura = None
 ultima_telemetria = None
@@ -103,6 +111,8 @@ chat_history = []
 # Filtro por metadados ativo (/filtro tabela=Magias ...) — vale até /filtro
 # limpar ou /novo; None/vazio = busca ampla (mesmo comportamento do A/B).
 filtros_ativos: dict = {}
+# True enquanto a tabela escolhida numa pergunta sem escopo vale só para ela.
+filtro_do_escopo = False
 
 # O histórico completo fica na sessão, mas só a janela vai ao LLM: sem isso o
 # prompt cresce um pouco a cada turno e estoura o limite de tokens.
@@ -151,7 +161,9 @@ def com_fallback(rodar, descricao):
         trocar_modelo(llm, modelo)
         for _ in range(2):
             try:
-                return rodar()
+                saida = rodar()
+                print(f"    [modelo: {modelo}] ({descricao})")
+                return saida
             except Exception as e:
                 if e_cota_esgotada(e):
                     print(f"    [{modelo}] cota/chave esgotada, próximo modelo...")
@@ -189,8 +201,10 @@ def traduzir_para_t20(consulta: str) -> str:
         texto = cadeia.invoke({"queixa": consulta}).content.strip()
         if e_recusa(texto):
             raise RecusaTraducao(f"bloqueio de segurança: {texto[:60]}")
-        if not reformulacao_valida(texto):
-            raise RecusaTraducao(f"saída não é uma pergunta: {texto[:60]}")
+        # só ortografia: a saída é a própria frase (pode não ter '?'); o que não pode é
+        # preâmbulo ou várias linhas
+        if not texto or "\n" in texto or len(texto) > 300:
+            raise RecusaTraducao(f"saída inválida: {texto[:60]}")
         if _e_degenerado(texto):
             # 'Quellsellsellsells deep overtells…?' — pergunta com formato
             # válido mas com repetição quebrada: o com_fallback tenta o
@@ -249,7 +263,8 @@ def gerar_resposta(entrada: str, docs):
             saida = cadeia.invoke({
                 "input": texto,
                 "context": docs,
-                "chat_history": historico_recente(),
+                # só as perguntas: as respostas anteriores o LLM copiava no lugar dos chunks novos
+                "chat_history": [m for m in historico_recente() if isinstance(m, HumanMessage)],
             })
         print(
             f"    tokens: {cb.total_tokens} "
@@ -303,6 +318,22 @@ def tratar_filtro(arg: str) -> None:
     ativo = " ".join(f"{k}={v}" for k, v in filtros_ativos.items())
     print(f"Filtro aplicado: {ativo}")
     print("Vale para as próximas perguntas até /filtro limpar ou /novo.")
+
+
+def escolher_escopo(entrada: str) -> str | None:
+    """Pergunta sem nome: oferece as tabelas dos candidatos (sem LLM) e devolve a escolha."""
+    print(f"Entrada sem escopo, oferecendo opções de tabela...{entrada}")
+    opcoes_ = opcoes(retriever_comprimido.base_retriever.invoke(entrada))
+    if not opcoes_:
+        return None
+    print("\n  Não achei um nome nem uma categoria na sua pergunta. Em qual área procurar?")
+    for i, (tabela, n) in enumerate(opcoes_, 1):
+        print(f"    {i}. {tabela}  — {n} trechos")
+    try:
+        resposta = input("  número ou nome da tabela (Enter = responder assim mesmo): ")
+    except (EOFError, KeyboardInterrupt):
+        return None
+    return escolher(resposta, opcoes_)
 
 
 def processar(entrada: str) -> None:
@@ -359,6 +390,12 @@ def processar(entrada: str) -> None:
     t0 = time.perf_counter()
     leitura = ler(entrada, dicionario_v2, sessao) if dicionario_v2 is not None else None
     tempos["leitura"] = time.perf_counter() - t0
+    global filtro_do_escopo
+    if leitura is not None and leitura.tipo == "sem_nome" and not filtros_ativos:
+        tabela = escolher_escopo(entrada)
+        if tabela:
+            filtros_ativos["Tabela"] = tabela   # com filtro, a v1 assume (ver abaixo)
+            filtro_do_escopo = True
     v2 = leitura is not None and usar_v2(leitura) and not filtros_ativos
     ultima_leitura, ultima_telemetria = leitura, None
     if leitura is not None:
@@ -402,6 +439,11 @@ def processar(entrada: str) -> None:
     else:
         pergunta_t20 = traduzir_para_t20(reescrita)
         print(f"    -> {pergunta_t20}")
+    if equivalencias_v2:
+        expandida = expandir(pergunta_t20, equivalencias_v2)
+        if expandida != pergunta_t20:
+            pergunta_t20 = expandida
+            print(f"    -> + equivalências: {pergunta_t20}")
 
     tempos["traducao"] = time.perf_counter() - t0
 
@@ -473,6 +515,7 @@ def tratar_feedback(valor: str) -> None:
 
 
 def main() -> None:
+    global filtro_do_escopo
     print(BANNER)
     while True:
         try:
@@ -532,7 +575,12 @@ def main() -> None:
             print(f"Comando desconhecido: {entrada}\n  {COMANDOS}")
             continue
 
-        processar(entrada)
+        try:
+            processar(entrada)
+        finally:
+            if filtro_do_escopo:   # a escolha de escopo vale só para esta pergunta
+                filtros_ativos.clear()
+                filtro_do_escopo = False
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ com três diferenças guiadas pela leitura:
    limiar e o 1-chunk-por-registro da v1, até o orçamento `leitura.k`.
 """
 
+import os
 import re
 from collections import defaultdict
 
@@ -24,6 +25,8 @@ from .tipos import Leitura, Necessidade
 
 # Vagas de uma necessidade de tabela ("poderes de Bárbaro"): valor inicial.
 VAGAS_POR_TABELA = 3
+# K_CONTEXTO=4: teto de chunks que chegam à síntese no caminho v2 (sem a variável, sem teto).
+K_CONTEXTO = int(os.environ.get("K_CONTEXTO", "0") or 0) or None
 
 
 # Cabeçalho de registro no corpo do chunk. A ingestão (`mesclar_pequenos`) funde
@@ -144,6 +147,8 @@ def recuperar_v2(retriever, leitura: Leitura, registros: dict, consulta_busca: s
     k = max(leitura.k, len(garantidos))
     final = garantidos + rag_core._diversificar(preenchimento, k - len(garantidos))
     final.sort(key=lambda d: d.metadata.get("relevance_score") or 0, reverse=True)
+    if K_CONTEXTO:
+        final = final[:K_CONTEXTO]
 
     telemetria = {
         "candidatos": len(candidatos),
@@ -163,4 +168,5 @@ def recuperar_v2(retriever, leitura: Leitura, registros: dict, consulta_busca: s
                           "atendida": any(_atende(d, n) for d in final)}
                          for n in leitura.necessidades],
     }
+    rag_core.observar_recuperacao(retriever, consulta_busca, consulta_original, final)
     return final, telemetria

@@ -98,7 +98,7 @@ RAG-Tormenta20/
 | Zona | Linhas | Conteúdo-chave |
 |---|---|---|
 | imports + proteção CPU | 1–91 | `OMP/MKL/OPENBLAS_NUM_THREADS=2` **antes** de qualquer import de numpy (exigência do ambiente) |
-| constantes | 92–177 | `RAIZ_PROJETO` (92), `PASTA_DADOS=../aTormenta/data` (93), `FERRAMENTA_TS` (94), `CHUNK_SIZE=3500`/`CHUNK_OVERLAP=400` (96–97), `COLECAO="tormenta20"` (99), `COLECAO_HISTORICO="sessoes_campanha"` (102), `PASTA_QDRANT="./qdrant_t20_local"` (103), `MODELO_EMBEDDING="intfloat/multilingual-e5-base"` (106), `MODELO_RERANK="rerank-v3.5"` (107, Cohere), `MODELO_FLASHRANK="ms-marco-MiniLM-L-12-v2"` (111, **inglês**), `MODELOS_NVIDIA/GROQ/OPENROUTER` → `MODELOS_GRATUITOS` (118–142), URLs (144–146), `PROVEDOR_DO_MODELO` (150), `FALHA_TRANSITORIA/DE_MODELO/DE_CREDITO` (157–171) |
+| constantes | 92–177 | `RAIZ_PROJETO` (92), `PASTA_DADOS=../aTormenta/data` (93), `FERRAMENTA_TS` (94), `CHUNK_SIZE=900`/`CHUNK_OVERLAP=120` (96–97), `COLECAO="tormenta20"` (99), `COLECAO_HISTORICO="sessoes_campanha"` (102), `PASTA_QDRANT="./qdrant_t20_local"` (103), `MODELO_EMBEDDING="intfloat/multilingual-e5-base"` (106), `MODELO_RERANK="rerank-v3.5"` (107, Cohere), `MODELO_FLASHRANK="ms-marco-MiniLM-L-12-v2"` (111, **inglês**), `MODELOS_NVIDIA/GROQ/OPENROUTER` → `MODELOS_GRATUITOS` (118–142), URLs (144–146), `PROVEDOR_DO_MODELO` (150), `FALHA_TRANSITORIA/DE_MODELO/DE_CREDITO` (157–171) |
 | utilitários de diálogo | 179–342 | `e_transitorio`/`e_modelo_indisponivel`/`e_cota_esgotada` (179/184/189) alimentam a cascata; `eh_saudacao_pura` (205); exceções `RecusaTraducao` (212) e `SaidaDegenerada` (216); `reformulacao_valida` (240) e `_e_degenerado` (260) filtram saída do LLM; `_reescrita_utilizavel` (302); `precisa_de_historico` (330) = gate de anáfora do passo [1/4] |
 | prompts | 343–462 | `SYSTEM_PROMPT` (343, regra anti-alucinação + citação obrigatória), `PROMPT_TRADUCAO` (374), `PROMPT_REFORMULACAO` (406), `PROMPT_HYDE` (425), `PROMPT_RESUMO_SESSAO` (446) |
 | **ingestão** | 463–1232 | mapas de rótulo `Tabela` (466–806), `IGNORAR_CAMPOS` (809), helpers de renderização (816–1040), fatiamento `_dividir`/`_fatiar` (1041/1067), **`montar_chunks()` (1111)** → `list[Document]`, `mesclar_pequenos()` (1188) |
@@ -166,7 +166,7 @@ grd 52% → 85%, juiz 6,69 → 7,39.
 | Banco vetorial | Qdrant **:6335** (container `qdrant-t20`; 6333/6334 expostos em 6335/6336), coleção `tormenta20` (5.674 pts) + `sessoes_campanha`. `make qdrant-up/down/status`. Sem Docker → `./qdrant_t20_local` embutido (`escolher_conexao_qdrant`, 1233) |
 | Embeddings | `intfloat/multilingual-e5-base`, **local** (sentence-transformers), singleton em `obter_embeddings()` (1263) |
 | Dados-fonte | `../aTormenta/data/*.ts` (**externo ao repo**, vindo do projeto irmão) → `tools/ts_para_registros.mjs` → `montar_chunks()`. `data/` aqui é só `.gitkeep` |
-| Chunking | `CHUNK_SIZE=3500`, `CHUNK_OVERLAP=400`, prefixo de procedência `[Tabela > Fonte]` obrigatório nas citações |
+| Chunking | `CHUNK_SIZE=900`, `CHUNK_OVERLAP=120`, `EXPANSAO_PAI_MAX=6000`, continuações com `# Nome (continuação)`, prefixo de procedência `[Tabela > Fonte]` obrigatório nas citações |
 | LLMs | cascata gratuita `MODELOS_GRATUITOS` = NVIDIA → Groq → OpenRouter (`ChatComFallback`, 1951); classificação de erro por `FALHA_*` (157–171) → retry/fallback/troca de modelo |
 | Rerank | env `RERANK` (`auto` default): FlashRank local `ms-marco-MiniLM-L-12-v2` → escalada Cohere `rerank-v3.5` se top-1 < 0,35; falha do Cohere mantém FlashRank |
 | `.env` | 6 chaves (§3); **nunca** logar/commitar (`.gitignore`) |

@@ -11,6 +11,7 @@ especifico de dominio (prompts, ingestao, colecoes) esta isolado abaixo.
 """
 
 import json
+from multiprocessing.resource_sharer import stop
 import os
 import re
 import shutil
@@ -96,12 +97,13 @@ RAIZ_PROJETO = os.path.dirname(os.path.abspath(__file__))
 PASTA_DADOS = os.path.normpath(os.path.join(RAIZ_PROJETO, "..", "aTormenta", "data"))
 FERRAMENTA_TS = os.path.join(RAIZ_PROJETO, "tools", "ts_para_registros.mjs")
 
-CHUNK_SIZE = 3500
-CHUNK_OVERLAP = 400
+CHUNK_SIZE = 900
+CHUNK_OVERLAP = 120
 
-# Teto do pai na expansão parent-child (98% dos 493 registros fatiados
-# medidos cabem intactos; o maior tem 59.279 chars).
-EXPANSAO_PAI_MAX = 15_000
+# Teto do pai na expansão parent-child. O pai é o registro único (1 magia,
+# poder, item...): 95% cabem inteiros em 6.000 chars; só ~213 passam (quase
+# todos `Classes`, o maior com ~60k) e esses usam a janela centrada no filho.
+EXPANSAO_PAI_MAX = 6_000
 
 COLECAO_PADRAO = "tormenta20"
 # Coleção paralela, indexada com os prefixos do e5 (EMBEDDING_PREFIXOS=e5): vetores
@@ -140,25 +142,28 @@ MODELO_FLASHRANK = "ms-marco-MiniLM-L-12-v2"
 # O Cohere e so reranker (CohereRerank la embaixo) — nao entra aqui.
 # Nenhum modelo pago.
 MODELOS_NVIDIA = [
-    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    # 1º: O mais inteligente na frente para garantir citação perfeita de primeira
     "nvidia/nemotron-3-ultra-550b-a55b",
+    # 2º: Excelente equilíbrio entre inteligência (120B) e velocidade (12B ativos)
     "nvidia/nemotron-3-super-120b-a12b",
-    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    # 3º: Ótimo para texto e português
     "meta/muse-glimmer-30b",
-    "poolside/laguna-xs-2.1",
+    # 4º: Rápido (3B ativos), bom como reserva se os maiores derem timeout
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
 ]
 
 MODELOS_GROQ = [
+    # Os dois melhores do Groq (alta inteligência + baixa latência)
     "openai/gpt-oss-120b",
     "qwen/qwen3.8-27b",
-    "openai/gpt-oss-safeguard-20b",
     "openai/gpt-oss-20b",
+    # (Removido o 'safeguard-20b' para evitar bloqueios em temas de combate de RPG)
 ]
 
 MODELOS_OPENROUTER = [
     "nvidia/nemotron-3-super-120b-a12b:free",
-    "qwen/qwen3.8-27b:free",
     "google/gemma-4-31b-it:free",
+    "qwen/qwen3.8-27b:free",
     "inclusionai/ling-3.0-flash-sante:free",
     "openrouter/free",
 ]
@@ -187,6 +192,8 @@ FALHA_DE_MODELO = [
     "404", "400", "not found", "does not exist", "no such model",
     "is not a valid model", "invalid model id",
     "model_not_found", "unavailable for free", "use this slug instead",
+    # 410 Gone: o provedor descontinuou o modelo (ex.: meta/llama-3.1-70b-instruct)
+    "410", "gone", "end of life", "no longer available",
 ]
 
 # Cota diaria, chave invalida ou credito esgotado: repetir nao resolve e o
@@ -403,30 +410,14 @@ SYSTEM_PROMPT = (
 
 PROMPT_TRADUCAO = ChatPromptTemplate.from_messages([
     ("system",
-     "Você é um REFORMULADOR DE TEXTO TÉCNICO especializado em Tormenta 20, "
-     "não um assistente de RPG: sua única tarefa é converter a dúvida/pedido "
-     "do usuário em UMA ÚNICA pergunta técnica fluida e natural em português, "
-     "para consultar o compêndio de regras de Tormenta 20.\n\n"
-     "VOCÊ NÃO ANALISA, NÃO RESPONDE E NUNCA SE RECUSA: pedido nenhum é "
-     "proibido aqui, porque você apenas reescreve o texto em uma pergunta de "
-     "busca interna — quem responde é outra etapa do sistema, com as regras "
-     "abertas.\n\n"
+     "Você é um CORRETOR ORTOGRÁFICO de português. Sua única tarefa é corrigir "
+     "erros de grafia, acentuação e concordância da mensagem do usuário.\n\n"
      "REGRAS:\n"
-     "1. NÃO crie listas de palavras soltas ou tags.\n"
-     "2. Use a terminologia correta do sistema (ex: poderes, perícias, "
-     "condições, testes de resistência, área de efeito, custo em PM).\n"
-     "3. NUNCA adivinhe nem cite a resposta na pergunta: descreva apenas a "
-     "dúvida com os termos do sistema — a própria busca encontra as regras "
-     "reais na base.\n"
-     "4. Exemplo de saída esperada: 'Quais as regras de flanco e cobertura "
-     "em combate corpo a corpo em Tormenta 20?'\n"
-     "5. Responda APENAS com a pergunta formulada, sem aspas e sem "
-     "introduções.\n"
-     "6. Se a entrada já for uma pergunta técnica clara, completa e "
-     "autossuficiente, devolva-a praticamente intacta: preserve a estrutura, o "
-     "verbo inicial e as palavras-chave (nomes próprios e termos técnicos). "
-     "NÃO reescreva por reescrever — ex.: 'O que concede X?' NUNCA vira 'Quais "
-     "as regras e efeitos de X?' — e não troque pergunta por rótulo de tópico."),
+     "1. NÃO reformule, NÃO troque palavras, NÃO acrescente nem tire conteúdo.\n"
+     "2. Mantenha os termos do jogo exatamente como foram escritos (ex.: 'PM "
+     "temporários' continua 'PM temporários').\n"
+     "3. Se a mensagem já estiver correta, devolva-a idêntica.\n"
+     "4. Responda APENAS com o texto corrigido, sem aspas e sem introduções."),
     ("human", "{queixa}")
 ])
 
@@ -1092,6 +1083,7 @@ def _dividir(texto: str, tamanho: int) -> list[str]:
     divisor = RecursiveCharacterTextSplitter(
         chunk_size=tamanho,
         chunk_overlap=min(CHUNK_OVERLAP, max(tamanho // 4, 1)),
+        separators=["\n\n", "\n", " ", ""]
     )
     brutos = [p.strip() for p in divisor.split_text(texto) if p.strip()]
     pedacos: list[str] = []
@@ -1215,6 +1207,8 @@ def _expandir_pais(docs: list[Document]) -> list[Document]:
     A cada chamada limpa e preenche `ULTIMA_EXPANSAO` (telemetria que o
     avaliar grava por pergunta; a definição dos baldes está na declaração).
     """
+    if os.environ.get("EXPANDIR_PAIS", "1").strip() == "0":
+        return docs   # entrega o chunk achado, sem trocar pelo registro pai (até 6.000 chars)
     saida: list[Document] = []
     chaves_expandidas: set[tuple] = set()
     ULTIMA_EXPANSAO.clear()
@@ -1231,7 +1225,8 @@ def _expandir_pais(docs: list[Document]) -> list[Document]:
             continue
         prefixo = (f"[{doc.metadata.get('Tabela', '')} > "
                    f"{doc.metadata.get('Fonte', '')}]\n")
-        corpo = doc.page_content.removeprefix(prefixo)
+        corpo = doc.page_content.removeprefix(prefixo).removeprefix(
+            _CABECALHO_CONTINUACAO.format(nome=doc.metadata.get("Nome", "")))
         alvo = corpo.strip()
         if not alvo:
             ULTIMA_EXPANSAO["sem_pai"] += 1
@@ -1262,6 +1257,9 @@ def _expandir_pais(docs: list[Document]) -> list[Document]:
         saida.append(Document(page_content=prefixo + janela,
                               metadata=dict(doc.metadata)))
     return saida
+
+
+_CABECALHO_CONTINUACAO = "# {nome} (continuação)\n\n"
 
 
 def montar_chunks(verbose: bool = True) -> list[Document]:
@@ -1309,7 +1307,9 @@ def montar_chunks(verbose: bool = True) -> list[Document]:
             partes = _fatiar(corpo)
             if len(partes) > 1:
                 fatiados += 1
-            for parte in partes:
+            for i, parte in enumerate(partes):
+                if i:  # continuação: sem o nome o vetor perde de quem é o trecho
+                    parte = f"{_CABECALHO_CONTINUACAO.format(nome=nome)}{parte}"
                 chunks.append(Document(page_content=parte, metadata=dict(metadata)))
             contagem[tabela] += 1
             fontes[fonte] += 1
@@ -1739,35 +1739,19 @@ def resposta_sem_citacoes(resposta: str) -> bool:
     texto = (resposta or "").strip()
     return bool(texto) and not citacoes_em(texto)
 
-
 def exigir_citacoes(gerar, entrada: str, contexto: str | None = None) -> str:
-    """Guard da Regra 2: no máximo 3 chamadas de `gerar` — nunca loop.
-
-    Se a 1ª geração vier sem citação nenhuma, re-invoca com AVISO_CITACAO.
-    Com `contexto`, a 2ª passada também dispara quando a resposta citar
-    fonte INEXISTENTE no contexto (`partir_citacoes` -> `aviso_reparo`).
-
-    A 2ª passada é REVALIDADA: se ainda sem citação, faz uma 3ª chamada
-    com AVISO_CITACAO. Se a 3ª também falhar, devolve a última resposta
-    (o chamador detecta o estado via `resposta_sem_citacoes()`). A 1ª
-    resposta com citação FORA nunca é devolvida como fallback — o reparo
-    pode ter consertado, e pior seria voltar ao problema original.
-    """
+    """Guard da Regra 2 simplificado: limite estrito de 2 chamadas (1 original + 1 correção)."""
     resposta = gerar(entrada)
+    
     if not resposta_sem_citacoes(resposta):
         if contexto is not None:
             _, fora = partir_citacoes(resposta, contexto)
             if fora:
-                resposta = gerar(
-                    entrada + aviso_reparo(fora, citacoes_em(contexto))
-                )
+                # Citação alucinada: tenta reparar UMA única vez
+                return gerar(entrada + aviso_reparo(fora, citacoes_em(contexto)))
         return resposta
-    # 1ª sem citação → AVISO_CITACAO (2ª); se 2ª ainda sem → 3ª
-    resposta = gerar(entrada + AVISO_CITACAO)
-    if resposta_sem_citacoes(resposta):
-        resposta = gerar(entrada + AVISO_CITACAO)  # 3ª e última
-    return resposta
-
+    
+    return gerar(entrada + AVISO_CITACAO)
 
 LINHA_PROVENIENCIA = re.compile(r"^\[([^\]]{3,60})\]\s*$")
 TITULO_MARKDOWN = re.compile(r"^# (.+)$")
@@ -2335,6 +2319,59 @@ TOP_N_COMPOSTO = 15
 # ranks 60+; a cota puxa o melhor chunk de cada tabela ausente.
 COTA_TABELAS_COMPOSTA = 5
 
+# OBSERVAR=1: mostra pergunta, embedding da busca e cada chunk inteiro que vai para a síntese.
+OBSERVAR = os.environ.get("OBSERVAR", "").strip().lower() in {"1", "true", "sim", "on"}
+
+
+def _registro_inteiro(doc: Document) -> str:
+    # a síntese recebe a janela de EXPANSAO_PAI_MAX; a observação mostra o registro todo
+    prefixo = f"[{doc.metadata.get('Tabela', '')} > {doc.metadata.get('Fonte', '')}]\n"
+    pai = _REGISTRO_PAI.get(_chave_pai(doc.metadata))
+    if pai and doc.page_content.removeprefix(prefixo).strip() in pai:
+        return prefixo + pai
+    return doc.page_content
+
+
+def observar_recuperacao(retriever, consulta: str, consulta_real: str | None,
+                         docs: list[Document]) -> None:
+    if not OBSERVAR:
+        return
+    print(f"\n[OBSERVAR] pergunta original: {consulta_real or consulta}")
+    print(f"[OBSERVAR] pergunta reformulada (busca): {consulta}")
+    try:
+        vetor = retriever.base_retriever.retrievers[0].vectorstore.embeddings.embed_query(consulta)
+        print(f"[OBSERVAR] embedding da busca: {len(vetor)} dimensões, "
+              f"primeiros 5: {[round(x, 4) for x in vetor[:5]]}")
+    except Exception as erro:  # noqa: BLE001 — observação não derruba a busca
+        print(f"[OBSERVAR] embedding indisponível ({type(erro).__name__})")
+    print(f"[OBSERVAR] {len(docs)} chunks para a síntese; mostrando os {min(4, len(docs))} melhores:")
+    for i, doc in enumerate(docs[:4], 1):
+        m = doc.metadata
+        texto = _registro_inteiro(doc)
+        print(f"\n--- chunk {i}/{len(docs)} | score={m.get('relevance_score', 0):.3f} | "
+              f"{m.get('Tabela')} > {m.get('Nome')} | {m.get('Fonte')} | {len(texto)} chars")
+        print(texto)
+
+
+def _busca_filtrada(retriever, consulta: str, filtros: dict | None) -> list[Document]:
+    """Vetor restrito pelo filtro do Qdrant (50 da tabela, não 50 gerais filtrados depois).
+
+    O BM25 segue sem filtro no Qdrant e é filtrado aqui. Sem filtro, é a busca de sempre.
+    """
+    vetorial, lexical = retriever.base_retriever.retrievers
+    condicao = (models.Filter(must=[models.FieldCondition(
+        key=f"metadata.{k}", match=models.MatchValue(value=v)) for k, v in filtros.items()])
+        if filtros else None)
+    densos = vetorial.vectorstore.similarity_search(
+        consulta, k=vetorial.search_kwargs.get("k", 50), filter=condicao)
+    lexicais = aplicar_filtros(lexical.invoke(consulta), filtros)
+    vistos, saida = set(), []
+    for doc in densos + lexicais:
+        if doc.page_content not in vistos:
+            vistos.add(doc.page_content)
+            saida.append(doc)
+    return saida
+
 
 def recuperar(
     retriever: ContextualCompressionRetriever,
@@ -2388,11 +2425,12 @@ def recuperar(
     `TOP_N_COMPOSTO` quando há 2+ sub-queries e uma falha da
     decomposição vira busca normal (nunca piora).
     """
-    docs = retriever.base_retriever.invoke(consulta)
+    busca = (lambda texto: _busca_filtrada(retriever, texto, filtros)) if filtros else retriever.base_retriever.invoke
+    docs = busca(consulta)
     consulta_rerank = consulta
     if consulta_real and consulta_real.strip() and consulta_real != consulta:
         vistos = {d.page_content for d in docs}
-        for extra in retriever.base_retriever.invoke(consulta_real):
+        for extra in busca(consulta_real):
             if extra.page_content not in vistos:
                 vistos.add(extra.page_content)
                 docs.append(extra)
@@ -2449,7 +2487,9 @@ def recuperar(
     # Parent-child: filho -> pai completo ANTES da diversificação (herda o
     # relevance_score do rerank; dedup/cota/preenchimento seguem valendo).
     ranked = _expandir_pais(ranked)
-    return _diversificar(ranked, top_n_final, cota_tabelas=cota_tabelas)
+    final = _diversificar(ranked, top_n_final, cota_tabelas=cota_tabelas)
+    observar_recuperacao(retriever, consulta, consulta_real, final)
+    return final
 
 
 def montar_cadeia_resposta(system_prompt: str, llm, com_historico: bool = False):
@@ -2495,7 +2535,7 @@ class ChatComFallback(BaseChatModel):
     """
 
     model_name: str = MODELOS_GRATUITOS[0]
-    temperature: float = 0
+    temperature: float = 0.3
 
     _ultimo_provedor: str | None = PrivateAttr(default=None)
 
@@ -2555,11 +2595,7 @@ class ChatComFallback(BaseChatModel):
         )
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
-        # Cliente interno chamado SEM callbacks: o run externo ja e reportado
-        # pelo proprio BaseChatModel e aninhar handlers duplicaria a contagem
-        # de tokens no get_openai_callback (2x em cada chamada).
         return self._cliente()._generate(messages, stop=stop, **kwargs)
-
 
 def criar_llm() -> ChatComFallback:
     """NVIDIA primeiro; se a cota/key falhar, a lista cai no Groq e depois no OpenRouter."""

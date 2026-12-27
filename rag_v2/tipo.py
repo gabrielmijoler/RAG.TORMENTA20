@@ -12,7 +12,7 @@ VOCABULARIO_DO_JOGO = frozenset([
     "raca", "nivel", "acao", "rodada", "turno", "cd", "bonus", "penalidade",
     "regra", "personagem", "mestre", "t20", "tormenta", "arton", "deus", "item",
     "arma", "armadura", "condicao", "poder", "habilidade", "critico", "resistencia",
-    "atributo", "ficha", "build", "combate", "iniciativa", "deslocamento",
+    "atributo", "ficha", "build", "combate", "iniciativa", "deslocamento", "mana"
 ])
 PALAVRAS_DE_BUILD = frozenset([
     "combam", "combar", "combo", "combina", "combinar", "combinam", "build", "melhor",

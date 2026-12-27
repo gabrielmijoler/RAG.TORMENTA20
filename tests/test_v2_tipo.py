@@ -73,3 +73,7 @@ def test_dois_registros_distintos_da_mesma_tabela_e_multiparte():
 def test_o_mesmo_registro_ligado_duas_vezes_continua_direta():
     texto = "como a Teia prende, a Teia dura quanto tempo"
     assert _tipo(texto, _lig("Magias", "Teia"), _lig("Magias", "Teia")) == "direta"
+
+
+def test_mana_sem_nome_e_pergunta_do_jogo_e_nao_fora_de_escopo():
+    assert _tipo("quais itens recuperam mana?") == "sem_nome"
