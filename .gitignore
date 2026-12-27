@@ -5,6 +5,7 @@ __pycache__/
 *.egg-info/
 qdrant_t20_local/
 qdrant_storage/
+redis_data/
 avaliacao_*.json
 traducoes_cache.json
 

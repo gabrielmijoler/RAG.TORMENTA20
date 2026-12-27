@@ -40,6 +40,30 @@ make qdrant-status
 Sem Docker, o Qdrant embutido local (`./qdrant_t20_local`) é usado
 automaticamente.
 
+## Como iniciar o chat
+
+Chat com a arquitetura v2 e os recursos de teste ligados:
+
+```bash
+SINAIS=1 FEEDBACK_NATURAL=1 ARQUITETURA=v2 OBSERVAR=1 K_CONTEXTO=10 EXPANDIR_PAIS=0 .venv/bin/python index.py
+```
+
+| Variável | Efeito |
+|---|---|
+| `ARQUITETURA=v2` | analisador de pergunta sem LLM (padrão: `v1`) |
+| `SINAIS=1` | grava sinais em `sinais/sinais.jsonl`; habilita `/errado` e `/parcial` |
+| `FEEDBACK_NATURAL=1` | feedback em frase solta vira sinal fraco (exige `SINAIS=1`) |
+| `OBSERVAR=1` | imprime pergunta, reformulação, embedding e os chunks enviados |
+| `K_CONTEXTO=n` | limite de chunks para a síntese no caminho v2 (sem a variável, sem limite) |
+| `EXPANDIR_PAIS=0` | entrega o chunk achado, sem trocar pelo registro pai inteiro |
+
+Para rodar em segundo plano, com o chat acessível por tmux:
+
+```bash
+tmux new-session -d -s chat "cd $PWD && <comando acima>; echo FIM_CODIGO=\$?; sleep 3600"
+tmux attach -t chat    # Ctrl+B depois D para sair sem fechar
+```
+
 ## Comandos
 
 ```bash

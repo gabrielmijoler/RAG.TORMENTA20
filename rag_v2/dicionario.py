@@ -83,6 +83,7 @@ class Dicionario:
     tabelas: frozenset[str] = frozenset()
     vocabulario: frozenset[str] = frozenset()
     catalogo: Catalogo = field(default_factory=Catalogo)
+    fisico: tuple = ()   # escolhas calculadas por `ranqueio` (raças e armas de ataque físico)
     _por_palavras: dict[int, tuple[str, ...]] = field(default_factory=dict, repr=False)
 
     def exato(self, frase: str) -> tuple[Chave, ...]:
@@ -143,6 +144,7 @@ def _ordenar(chaves: list[Chave]) -> tuple[Chave, ...]:
 
 def construir(dados: dict, apelidos: dict[str, Chave] | None = None) -> Dicionario:
     """Monta o dicionário a partir dos registros crus da extração."""
+    from .ranqueio import ranquear_fisico   # tardio: ranqueio importa este módulo
     indice: dict[str, list[Chave]] = {}
     tabelas: set[str] = set()
     palavras: Counter = Counter()
@@ -178,7 +180,8 @@ def construir(dados: dict, apelidos: dict[str, Chave] | None = None) -> Dicionar
                       tabelas=frozenset(tabelas),
                       vocabulario=frozenset(p for p, n in palavras.items()
                                             if n >= VOCAB_MIN_OCORRENCIAS),
-                      catalogo=construir_catalogo(dados))
+                      catalogo=construir_catalogo(dados),
+                      fisico=ranquear_fisico(dados))
 
 
 def do_corpus(apelidos: dict[str, Chave] | None = None) -> Dicionario:

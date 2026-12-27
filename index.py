@@ -14,6 +14,7 @@ from langchain_community.callbacks.manager import get_openai_callback
 from langchain_core.messages import AIMessage, HumanMessage
 
 import rag_core
+from historico import dividir_historico
 from rag_core import (
     MODELOS_GRATUITOS,
     PROMPT_TRADUCAO,
@@ -40,11 +41,15 @@ SINAIS_LIGADO = os.environ.get("SINAIS", "").strip().lower() in ("1", "true", "s
 if V2_LIGADO:
     from rag_v2.dicionario import do_corpus
     from rag_v2.equivalencias import expandir, extrair
-    from rag_v2.escopo import escolher, opcoes
+    from rag_v2.escopo import escolher, opcoes, priorizar
     from rag_v2.integracao import bloco_dicas, descrever, usar_v2
+    from rag_v2.passos import CRITERIO_FISICO, montar_ficha
+    from rag_v2.porcamada import resumos_por_camada
+    from rag_v2.intencao import bloco_intencao
     from rag_v2.leitura import ler
     from rag_v2.recuperacao import indexar_registros, recuperar_v2
     from rag_v2.sessao import Sessao
+    from rag_v2.sinonimos import dicas_de_tabela
 if SINAIS_LIGADO:
     from rag_v2 import sinais
 # Feedback em linguagem natural ("deu certo", "em partes"): sinal FRACO, só junto com
@@ -108,19 +113,51 @@ ultimo_avaliado = False   # a última resposta já recebeu feedback (comando ou 
 # Nunca o texto do {context} — o contexto é descartado a cada rodada.
 chat_history = []
 
+# O LLM recebe a conversa inteira; só este teto de caracteres (~6 mil tokens) corta o mais antigo.
+HISTORICO_MAX_CHARS = int(os.environ.get("HISTORICO_MAX_CHARS", "24000"))
+
+
+# Resumo das mensagens que passaram do teto; `resumidas` = quantas já entraram nele.
+resumo_antigo = ""
+resumidas = 0
+
+PROMPT_RESUMO = (
+    "Atualize o resumo desta conversa sobre regras de Tormenta 20 com as mensagens novas. "
+    "Em português, até 8 linhas: personagem, regras e nomes discutidos, o que o jogador "
+    "decidiu ou ainda quer saber. Só o que foi dito; não invente números nem regras.\n\n"
+    "Resumo atual:\n{resumo}\n\nMensagens novas:\n{mensagens}\n\nResumo atualizado:"
+)
+
+
+def _atualizar_resumo(antigas: list) -> None:
+    global resumo_antigo, resumidas
+    novas = antigas[resumidas:]
+    texto = "\n".join(
+        f"{'Jogador' if isinstance(m, HumanMessage) else 'Mestre'}: {m.content}" for m in novas)
+    resumo = com_fallback(
+        lambda: llm.invoke(PROMPT_RESUMO.format(resumo=resumo_antigo or "(vazio)",
+                                                mensagens=texto)).content.strip(),
+        "resumo da conversa")
+    if resumo:  # falhou: mantém o resumo anterior e tenta de novo no próximo turno
+        resumo_antigo, resumidas = resumo, len(antigas)
+
+
+def historico_recente() -> list:
+    antigas, mantidas = dividir_historico(chat_history, HISTORICO_MAX_CHARS)
+    if len(antigas) > resumidas:
+        print(f"    histórico acima do teto: resumindo {len(antigas) - resumidas} mensagens antigas")
+        _atualizar_resumo(antigas)
+    if not resumo_antigo:
+        return mantidas
+    return [HumanMessage(f"[Resumo da conversa anterior] {resumo_antigo}"),
+            AIMessage("Entendido."), *mantidas]
+
 # Filtro por metadados ativo (/filtro tabela=Magias ...) — vale até /filtro
 # limpar ou /novo; None/vazio = busca ampla (mesmo comportamento do A/B).
 filtros_ativos: dict = {}
 # True enquanto a tabela escolhida numa pergunta sem escopo vale só para ela.
 filtro_do_escopo = False
 
-# O histórico completo fica na sessão, mas só a janela vai ao LLM: sem isso o
-# prompt cresce um pouco a cada turno e estoura o limite de tokens.
-JANELA_MEMORIA = 4  # últimas 4 mensagens = 2 perguntas + 2 respostas
-
-
-def historico_recente() -> list:
-    return chat_history[-JANELA_MEMORIA:]
 
 
 # -----------------------------------------
@@ -245,6 +282,13 @@ def mostrar_docs_v2(docs) -> None:
         print(f"    {i:>2}. {score:.3f}  [{str(fonte)[:44]}]")
 
 
+def resumir_camada(pedido: str, docs) -> str:
+    """Chamada curta do map-reduce: um lote de uma tabela, sem histórico."""
+    return com_fallback(
+        lambda: cadeia.invoke({"input": pedido, "context": docs, "chat_history": []}),
+        "resumo da camada")
+
+
 def gerar_resposta(entrada: str, docs):
     """Sintetiza a partir dos docs já recuperados, respondendo à entrada REAL.
 
@@ -263,8 +307,7 @@ def gerar_resposta(entrada: str, docs):
             saida = cadeia.invoke({
                 "input": texto,
                 "context": docs,
-                # só as perguntas: as respostas anteriores o LLM copiava no lugar dos chunks novos
-                "chat_history": [m for m in historico_recente() if isinstance(m, HumanMessage)],
+                "chat_history": historico_recente(),
             })
         print(
             f"    tokens: {cb.total_tokens} "
@@ -320,23 +363,53 @@ def tratar_filtro(arg: str) -> None:
     print("Vale para as próximas perguntas até /filtro limpar ou /novo.")
 
 
+def opcoes_de_escopo(entrada: str) -> list:
+    """[(tabela, n_trechos)] dos candidatos da pergunta sem nome (sem LLM)."""
+    print(f"Entrada sem escopo, oferecendo opções de tabela...{entrada}")
+    return priorizar(opcoes(retriever_comprimido.base_retriever.invoke(entrada)),
+                     dicas_de_tabela(entrada))
+
+
 def escolher_escopo(entrada: str) -> str | None:
     """Pergunta sem nome: oferece as tabelas dos candidatos (sem LLM) e devolve a escolha."""
-    print(f"Entrada sem escopo, oferecendo opções de tabela...{entrada}")
-    opcoes_ = opcoes(retriever_comprimido.base_retriever.invoke(entrada))
+    opcoes_ = opcoes_de_escopo(entrada)
     if not opcoes_:
         return None
     print("\n  Não achei um nome nem uma categoria na sua pergunta. Em qual área procurar?")
     for i, (tabela, n) in enumerate(opcoes_, 1):
         print(f"    {i}. {tabela}  — {n} trechos")
+    while True:
+        try:
+            resposta = input("  número ou nome da tabela (Enter = responder assim mesmo): ")
+        except (EOFError, KeyboardInterrupt):
+            return None
+        if not resposta.strip():
+            return None
+        tabela = escolher(resposta, opcoes_)
+        if tabela:
+            return tabela
+        print(f"  '{resposta.strip()}' não é uma das opções acima. Digite o número ou o nome exato.")
+
+
+def processar(entrada: str, tabela: str | None = None, interativo: bool = True) -> dict:
+    """Roda um turno e devolve o resultado para a API (o CLI só usa os prints).
+
+    `tabela`: escolha do front para uma pergunta sem escopo; vale só para este turno.
+    `interativo=False`: nunca chama input(); pergunta sem escopo devolve `escolher_tabela`.
+    """
+    global filtro_do_escopo
+    if tabela and not filtros_ativos:
+        filtros_ativos["Tabela"] = tabela
+        filtro_do_escopo = True
     try:
-        resposta = input("  número ou nome da tabela (Enter = responder assim mesmo): ")
-    except (EOFError, KeyboardInterrupt):
-        return None
-    return escolher(resposta, opcoes_)
+        return _processar(entrada, interativo)
+    finally:
+        if filtro_do_escopo:   # a escolha de escopo vale só para esta pergunta
+            filtros_ativos.clear()
+            filtro_do_escopo = False
 
 
-def processar(entrada: str) -> None:
+def _processar(entrada: str, interativo: bool) -> dict:
     global ultima_leitura, ultima_telemetria, ultimo_evento, ultimo_avaliado
     # Feedback em linguagem natural sobre a resposta anterior. Reconhecido: vira sinal
     # fraco e a mensagem NÃO vai ao RAG nem ao histórico. Não reconhecido: segue normal.
@@ -345,44 +418,31 @@ def processar(entrada: str) -> None:
         if lido is not None:
             if ultimo_avaliado:
                 print("\n  (essa resposta já foi avaliada — feedback não registrado de novo)")
-            elif sinais.registrar(sinais.feedback(
+                return {"tipo": "feedback_repetido"}
+            if sinais.registrar(sinais.feedback(
                     ultimo_evento, lido.valor, lido.faltou, forca="fraco",
                     confianca=lido.confianca, texto=lido.texto)):
                 ultimo_avaliado = True
                 print(f"\n  (feedback entendido: {lido.valor}, confiança {lido.confianca} — "
                       "registrado como sinal fraco)")
-            return
+            return {"tipo": "feedback_registrado", "valor": lido.valor}
     # Saudação pura: resposta fixa, sem LLM, sem busca e SEM gravar no
     # chat_history — a janela de memória fica só com o que é de regra.
     if eh_saudacao_pura(entrada):
         print("\n  saudação detectada — RAG não chamado (0 tokens)")
+        saudacao = ("Olá! Sou o arquivista de Tormenta 20. Posso responder perguntas "
+                    "sobre regras, raças, classes, magias e bestas descritas na "
+                    "base. Como posso ajudar?")
         print("\n" + "=" * 78)
-        print("Olá! Sou o arquivista de Tormenta 20. Posso responder perguntas "
-              "sobre regras, raças, classes, magias e bestas descritas na "
-              "base. Como posso ajudar?")
+        print(saudacao)
         print("=" * 78)
-        return
+        return {"tipo": "saudacao", "resposta": saudacao}
 
     # Relato de fim de sessão: arquiva a sessão e sai SEM rodar o RAG e SEM
     # gravar no chat_history (janela de memória só com perguntas de regra).
     if eh_relato_sucesso(entrada):
         print("\n  [ok] fim de sessão detectado — arquivando resumo...")
-        if len(chat_history) < 2:
-            print("    sem sessão em andamento no histórico — nada para arquivar.")
-            return
-        resumo = rag_core.salvar_sessao_campanha(
-            chat_history, relato_com_ficha(entrada) if V2_LIGADO else entrada, llm,
-            embeddings, client_qdrant, origem="auto"
-        )
-        if resumo is None:
-            print("    ⚠️  sessão NÃO arquivada (falha na extração do resumo).")
-            return
-        print("\n" + "=" * 78)
-        print(f"Resumo arquivado: {json.dumps(resumo, ensure_ascii=False)}")
-        print("Sessão salva na memória de longo prazo (sessoes_campanha).")
-        print("Digite /novo para iniciar uma nova sessão.")
-        print("=" * 78)
-        return
+        return arquivar_sessao(relato_com_ficha(entrada) if V2_LIGADO else entrada, "auto")
 
     # v2: leitura sem LLM (com ficha e foco da sessão). Com /filtro ativo a
     # v1 assume (o filtro é dela).
@@ -392,7 +452,14 @@ def processar(entrada: str) -> None:
     tempos["leitura"] = time.perf_counter() - t0
     global filtro_do_escopo
     if leitura is not None and leitura.tipo == "sem_nome" and not filtros_ativos:
-        tabela = escolher_escopo(entrada)
+        if interativo:
+            tabela = escolher_escopo(entrada)
+        else:
+            opcoes_ = opcoes_de_escopo(entrada)
+            if opcoes_:   # o front mostra as opções e reenvia a pergunta com `tabela`
+                return {"tipo": "escolher_tabela",
+                        "opcoes": [{"tabela": t, "trechos": n} for t, n in opcoes_]}
+            tabela = None
         if tabela:
             filtros_ativos["Tabela"] = tabela   # com filtro, a v1 assume (ver abaixo)
             filtro_do_escopo = True
@@ -465,16 +532,24 @@ def processar(entrada: str) -> None:
     # a lista de verificação vai só para a síntese; o histórico guarda a entrada real
     if v2 and leitura.recomendacao:
         print("\n" + leitura.recomendacao)
-    resposta = gerar_resposta(entrada + (bloco_dicas(leitura) if v2 else ""), docs)
+    # v2 só: o que o jogador quer e as partes do pedido (a v1 segue com a entrada crua)
+    if v2 and leitura.objetivo:
+        # 20+ trechos não cabem no LLM: um resumo por camada, e a ficha é montada pelo código
+        resumos = resumos_por_camada(docs, entrada, resumir_camada, CRITERIO_FISICO)
+        print(f"    map: {len(docs)} trechos -> {len(resumos)} camadas com resumo")
+        resposta = montar_ficha(leitura.escolhas, resumos)
+    else:
+        resposta = gerar_resposta(entrada + ((bloco_dicas(leitura) + bloco_intencao(entrada)) if v2 else ""), docs)
     tempos["geracao"] = time.perf_counter() - t0
     if resposta is None:
-        print("\nNão consegui gerar uma resposta estável agora — "
-              "tente reformular a pergunta.")
-        return
+        mensagem = "Não consegui gerar uma resposta estável agora — tente reformular a pergunta."
+        print("\n" + mensagem)
+        return {"tipo": "erro", "mensagem": mensagem}
 
+    ground = linha_ground(resposta, docs)
     print("\n" + "=" * 78)
     print(resposta)
-    print(linha_ground(resposta, docs))
+    print(ground)
     print("=" * 78)
 
     chat_history.append(HumanMessage(entrada))
@@ -487,6 +562,58 @@ def processar(entrada: str) -> None:
             "v2" if V2_LIGADO else "v1", pergunta=entrada)
         sinais.registrar(ultimo_evento)
         ultimo_avaliado = False
+    return {"tipo": "resposta", "resposta": resposta, "ground": ground,
+            "recomendacao": leitura.recomendacao if v2 else None}
+
+
+def arquivar_sessao(relato: str, origem: str) -> dict:
+    """Arquiva a conversa na memória longa (sessoes_campanha) do Qdrant."""
+    if len(chat_history) < 2:
+        print("    sem sessão em andamento no histórico — nada para arquivar.")
+        return {"tipo": "erro", "mensagem": "Sem sessão em andamento para arquivar."}
+    resumo = rag_core.salvar_sessao_campanha(
+        chat_history, relato, llm, embeddings, client_qdrant, origem=origem)
+    if resumo is None:
+        print("    ⚠️  sessão NÃO arquivada (falha na extração do resumo).")
+        return {"tipo": "erro", "mensagem": "Sessão não arquivada (falha na extração do resumo)."}
+    print("\n" + "=" * 78)
+    print(f"Resumo arquivado: {json.dumps(resumo, ensure_ascii=False)}")
+    print("Sessão salva na memória de longo prazo (sessoes_campanha).")
+    print("Digite /novo para iniciar uma nova sessão.")
+    print("=" * 78)
+    return {"tipo": "arquivado", "resumo": resumo}
+
+
+def nova_sessao() -> None:
+    """Zera a conversa (/novo no CLI, POST /novo na API)."""
+    global resumo_antigo, resumidas, ultimo_evento, ultimo_avaliado
+    chat_history.clear()
+    resumo_antigo, resumidas = "", 0
+    filtros_ativos.clear()
+    ultimo_evento, ultimo_avaliado = None, False
+    if sessao is not None:
+        sessao.zerar()
+
+
+def exportar_estado() -> dict:
+    """Estado da conversa que a API grava por sessão (no Redis)."""
+    return {"chat_history": list(chat_history), "filtros_ativos": dict(filtros_ativos),
+            "sessao": sessao, "resumo_antigo": resumo_antigo, "resumidas": resumidas,
+            "ultimo_evento": ultimo_evento, "ultimo_avaliado": ultimo_avaliado}
+
+
+def importar_estado(estado: dict | None) -> None:
+    """Troca o estado global pelo da sessão; None = conversa nova."""
+    global sessao, resumo_antigo, resumidas, ultimo_evento, ultimo_avaliado
+    if estado is None:
+        nova_sessao()
+        return
+    chat_history[:] = estado["chat_history"]   # in place: outros módulos guardam a lista
+    filtros_ativos.clear()
+    filtros_ativos.update(estado["filtros_ativos"])
+    sessao = estado["sessao"]
+    resumo_antigo, resumidas = estado["resumo_antigo"], estado["resumidas"]
+    ultimo_evento, ultimo_avaliado = estado["ultimo_evento"], estado["ultimo_avaliado"]
 
 
 def relato_com_ficha(relato: str) -> str:
@@ -496,26 +623,27 @@ def relato_com_ficha(relato: str) -> str:
     return f"{relato}\nFicha do personagem na sessão: {sessao.ficha.resumo()}."
 
 
-def tratar_feedback(valor: str) -> None:
+def tratar_feedback(valor: str, faltou: str | None = None, interativo: bool = True) -> dict:
     """/errado e /parcial: sinal FORTE sobre a última resposta (só com SINAIS=1)."""
     global ultimo_avaliado
     if ultimo_evento is None:
         print("Nenhuma resposta para avaliar ainda.")
-        return
-    faltou = None
-    pergunta = "  por que está errado (o que faltou ou o que está errado)? " if valor == "errado" \
-        else "  o que faltou? "
-    try:
-        faltou = input(pergunta).strip() or None
-    except (EOFError, KeyboardInterrupt):
-        faltou = None
-    if sinais.registrar(sinais.feedback(ultimo_evento, valor, faltou)):
-        ultimo_avaliado = True
-        print(f"Obrigado — marcado como {valor}.")
+        return {"tipo": "erro", "mensagem": "Nenhuma resposta para avaliar ainda."}
+    if interativo:
+        pergunta = "  por que está errado (o que faltou ou o que está errado)? " \
+            if valor == "errado" else "  o que faltou? "
+        try:
+            faltou = input(pergunta).strip() or None
+        except (EOFError, KeyboardInterrupt):
+            faltou = None
+    if not sinais.registrar(sinais.feedback(ultimo_evento, valor, faltou)):
+        return {"tipo": "erro", "mensagem": "Feedback não registrado."}
+    ultimo_avaliado = True
+    print(f"Obrigado — marcado como {valor}.")
+    return {"tipo": "feedback_registrado", "valor": valor}
 
 
 def main() -> None:
-    global filtro_do_escopo
     print(BANNER)
     while True:
         try:
@@ -532,10 +660,7 @@ def main() -> None:
             print("Encerrando a sessão. Até logo!")
             break
         if cmd == "/novo":
-            chat_history.clear()
-            filtros_ativos.clear()
-            if sessao is not None:
-                sessao.zerar()
+            nova_sessao()
             print("Histórico limpo — nova sessão de RPG.")
             continue
         if V2_LIGADO and (cmd == "/ficha" or cmd.startswith("/ficha ")):
@@ -558,29 +683,14 @@ def main() -> None:
             # da linha como relato (ou o padrão, se vier só o comando).
             relato = entrada[len("/salvar"):].strip() \
                 or "Sessão arquivada manualmente pelo mestre."
-            if len(chat_history) < 2:
-                print("Sem sessão em andamento para arquivar (histórico vazio).")
-                continue
             print("\n  arquivando sessão sob comando manual...")
-            resumo = rag_core.salvar_sessao_campanha(
-                chat_history, relato_com_ficha(relato) if V2_LIGADO else relato, llm,
-                embeddings, client_qdrant, origem="manual"
-            )
-            if resumo is None:
-                print("  ⚠️  sessão NÃO arquivada (falha na extração do resumo).")
-            else:
-                print(f"  Resumo: {json.dumps(resumo, ensure_ascii=False)}")
+            arquivar_sessao(relato_com_ficha(relato) if V2_LIGADO else relato, "manual")
             continue
         if entrada.startswith("/"):
             print(f"Comando desconhecido: {entrada}\n  {COMANDOS}")
             continue
 
-        try:
-            processar(entrada)
-        finally:
-            if filtro_do_escopo:   # a escolha de escopo vale só para esta pergunta
-                filtros_ativos.clear()
-                filtro_do_escopo = False
+        processar(entrada)
 
 
 if __name__ == "__main__":

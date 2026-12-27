@@ -1,0 +1,34 @@
+# Produção (Oracle Cloud). Use junto com o compose.yaml:
+#   docker compose -f compose.yaml -f compose.prod.yaml up -d --build
+# Só o Caddy (80/443) fica exposto; API, Redis e Qdrant falam só pela rede interna.
+services:
+  qdrant:
+    ports: !reset []
+
+  redis:
+    ports: !reset []
+
+  api:
+    ports: !reset []
+    environment:
+      FRONT_ORIGEM: ${FRONT_ORIGEM:-https://a-tormenta.vercel.app}
+      LIMITE_POR_MIN: ${LIMITE_POR_MIN:-10}
+
+  caddy:
+    image: docker.io/library/caddy:2-alpine
+    container_name: caddy-t20
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      API_DOMINIO: ${API_DOMINIO:?defina API_DOMINIO no .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro,Z
+      - caddy_data:/data
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  caddy_data:

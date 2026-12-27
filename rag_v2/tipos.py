@@ -95,3 +95,7 @@ class Leitura:
     recomendacao: str = ""
     # Só no tipo "lista": a tabela pedida e as sub-consultas por camada.
     camadas: Camadas | None = None
+    # Pedido de otimização sem nome ('máximo de ataque físico'): a resposta sai por camada.
+    objetivo: bool = False
+    # Escolhas calculadas pelo código (raça, arma) para o objetivo; a ficha final sai delas.
+    escolhas: tuple = ()

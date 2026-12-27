@@ -1,0 +1,10 @@
+# HTTPS automático (Let's Encrypt) na frente da API. API_DOMINIO vem do .env.
+{$API_DOMINIO} {
+	encode gzip
+	reverse_proxy api:8000 {
+		# uma pergunta pode levar até ~30 s; folga para o fallback entre modelos
+		transport http {
+			read_timeout 180s
+		}
+	}
+}

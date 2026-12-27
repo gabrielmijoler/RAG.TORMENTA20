@@ -17,6 +17,7 @@ from .camadas import camadas as ler_camadas
 from .dicionario import Dicionario, chave_texto
 from .ligador import PALAVRAS_COMUNS, ambigua, ligar, refinar_por_restricoes
 from .necessidades import gerar
+from .objetivo import objetivo as ler_objetivo
 from .orcamento import calcular
 from .poderes import (
     escolher_para_contexto,
@@ -134,7 +135,11 @@ def ler(texto: str, dicionario: Dicionario, sessao: Sessao | None = None) -> Lei
     pedido = ler_camadas(texto_lido, dicionario.tabelas) if not ligacoes else None
     if pedido and tipo in ("sem_nome", "fora_de_escopo"):
         tipo = "lista"
-    necessidades = gerar(ligacoes, restricoes, tipo, dicionario.tabelas)
+    camadas_objetivo, recomendacao_objetivo = (
+        ler_objetivo(texto_lido, dicionario) if not ligacoes and tipo == "sem_nome" else ((), ""))
+    if camadas_objetivo:
+        tipo = "build"
+    necessidades = camadas_objetivo or gerar(ligacoes, restricoes, tipo, dicionario.tabelas)
     if tipo == "lista":
         necessidades = tuple(Necessidade(s, pedido.tabela, pedido.tabela) for s in pedido.subconsultas)
     poderes, extras_poder, recomendacao = _poderes_da_classe(texto_lido, restricoes, dicionario, sessao)
@@ -155,6 +160,8 @@ def ler(texto: str, dicionario: Dicionario, sessao: Sessao | None = None) -> Lei
         usar_llm=LLM_POR_CONFIANCA[confianca],
         texto_resolvido=resolvido,
         poderes=poderes,
-        recomendacao=recomendacao,
+        recomendacao=recomendacao or recomendacao_objetivo,
+        objetivo=bool(camadas_objetivo),
+        escolhas=dicionario.fisico if camadas_objetivo else (),
         camadas=pedido if tipo == "lista" else None,
     )

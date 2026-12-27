@@ -1,0 +1,13 @@
+.env
+.git
+.venv
+.pip-tmp
+.pytest_cache
+.ruff_cache
+__pycache__
+qdrant_storage
+qdrant_t20_local
+redis_data
+sinais
+propostas
+tests

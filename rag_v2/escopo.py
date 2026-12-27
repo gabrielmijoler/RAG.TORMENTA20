@@ -16,9 +16,16 @@ def _sem_acento(texto: str) -> str:
 
 
 def opcoes(docs) -> list[tuple[str, int]]:
-    print(f"docs: {(docs)}")
     contagem = Counter(d.metadata.get("Tabela") for d in docs if d.metadata.get("Tabela"))
     return contagem.most_common(MAX_OPCOES)
+
+
+def priorizar(lista: list[tuple[str, int]], dicas: list[str]) -> list[tuple[str, int]]:
+    """Tabelas que a pergunta aponta (por prefixo) vêm primeiro; o resto mantém a ordem."""
+    def aponta(tabela: str) -> bool:
+        return any(_sem_acento(tabela).startswith(_sem_acento(d)) for d in dicas)
+
+    return [o for o in lista if aponta(o[0])] + [o for o in lista if not aponta(o[0])]
 
 
 def escolher(resposta: str, lista: list[tuple[str, int]]) -> str | None:

@@ -1,0 +1,699 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "RAG Tormenta 20",
+    "description": "Chat de regras de Tormenta 20 com respostas citando o livro.\n\nToda rota (menos `/saude`) exige o cabeçalho **`X-Sessao`**: um uuid v4 gerado pelo front e guardado no `localStorage`. Ele identifica a conversa; o histórico fica no servidor por 7 dias.\n\nUma pergunta leva de 5 a 30 s. Leia o campo `tipo` da resposta para saber o que mostrar. Guia completo: `docs/API_FRONT.md`.",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/saude": {
+      "get": {
+        "tags": [
+          "infra"
+        ],
+        "summary": "Servidor no ar",
+        "operationId": "saude_saude_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Saude Saude Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/perguntar": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Envia uma mensagem do jogador",
+        "description": "Pergunta de regra, saudação ou avaliação em texto livre (\"deu certo\").\nDemora de 5 a 30 s. Se vier `tipo=escolher_tabela`, reenvie o mesmo `texto` com `tabela`.",
+        "operationId": "perguntar_perguntar_post",
+        "parameters": [
+          {
+            "name": "X-Sessao",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "uuid v4 da conversa, gerado pelo front.",
+              "examples": [
+                "3f1c2b9e-7d4a-4c1e-9b8f-2a6d5e4c3b21"
+              ],
+              "default": "",
+              "title": "X-Sessao"
+            },
+            "description": "uuid v4 da conversa, gerado pelo front."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Pergunta"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Turno"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Falta o cabeçalho X-Sessao.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Erro"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Corpo inválido (campo vazio, grande demais, valor fora da lista)."
+          },
+          "429": {
+            "description": "Limite por minuto excedido; ver `Retry-After`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Erro"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/novo": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Começa uma conversa nova",
+        "description": "Apaga histórico, ficha e filtros desta sessão. O front pode manter o mesmo X-Sessao.",
+        "operationId": "novo_novo_post",
+        "parameters": [
+          {
+            "name": "X-Sessao",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "uuid v4 da conversa, gerado pelo front.",
+              "examples": [
+                "3f1c2b9e-7d4a-4c1e-9b8f-2a6d5e4c3b21"
+              ],
+              "default": "",
+              "title": "X-Sessao"
+            },
+            "description": "uuid v4 da conversa, gerado pelo front."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Turno"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Falta o cabeçalho X-Sessao.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Erro"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Corpo inválido (campo vazio, grande demais, valor fora da lista)."
+          }
+        }
+      }
+    },
+    "/feedback": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Avalia a última resposta",
+        "description": "Botões \"errado\" e \"parcial\" abaixo da última resposta.",
+        "operationId": "feedback_feedback_post",
+        "parameters": [
+          {
+            "name": "X-Sessao",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "uuid v4 da conversa, gerado pelo front.",
+              "examples": [
+                "3f1c2b9e-7d4a-4c1e-9b8f-2a6d5e4c3b21"
+              ],
+              "default": "",
+              "title": "X-Sessao"
+            },
+            "description": "uuid v4 da conversa, gerado pelo front."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Feedback"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Turno"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Falta o cabeçalho X-Sessao.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Erro"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Corpo inválido (campo vazio, grande demais, valor fora da lista)."
+          },
+          "404": {
+            "description": "Recurso desligado neste servidor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Erro"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ficha": {
+      "get": {
+        "tags": [
+          "ficha"
+        ],
+        "summary": "Mostra a ficha do personagem",
+        "description": "Classe, raça, nível e itens que o chat entendeu da conversa.",
+        "operationId": "ver_ficha_ficha_get",
+        "parameters": [
+          {
+            "name": "X-Sessao",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "uuid v4 da conversa, gerado pelo front.",
+              "examples": [
+                "3f1c2b9e-7d4a-4c1e-9b8f-2a6d5e4c3b21"
+              ],
+              "default": "",
+              "title": "X-Sessao"
+            },
+            "description": "uuid v4 da conversa, gerado pelo front."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Turno"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Falta o cabeçalho X-Sessao.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Erro"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Corpo inválido (campo vazio, grande demais, valor fora da lista)."
+          },
+          "404": {
+            "description": "Recurso desligado neste servidor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Erro"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "ficha"
+        ],
+        "summary": "Corrige a ficha do personagem",
+        "description": "`texto` no formato `campo=valor`, ex.: `classe=Arcanista nivel=5`.",
+        "operationId": "corrigir_ficha_ficha_post",
+        "parameters": [
+          {
+            "name": "X-Sessao",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "uuid v4 da conversa, gerado pelo front.",
+              "examples": [
+                "3f1c2b9e-7d4a-4c1e-9b8f-2a6d5e4c3b21"
+              ],
+              "default": "",
+              "title": "X-Sessao"
+            },
+            "description": "uuid v4 da conversa, gerado pelo front."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Texto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Turno"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Falta o cabeçalho X-Sessao.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Erro"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Corpo inválido (campo vazio, grande demais, valor fora da lista)."
+          },
+          "404": {
+            "description": "Recurso desligado neste servidor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Erro"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/salvar": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Arquiva a sessão de jogo",
+        "description": "Resume a conversa e guarda na memória longa. `texto`: relato opcional da sessão.",
+        "operationId": "salvar_salvar_post",
+        "parameters": [
+          {
+            "name": "X-Sessao",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "uuid v4 da conversa, gerado pelo front.",
+              "examples": [
+                "3f1c2b9e-7d4a-4c1e-9b8f-2a6d5e4c3b21"
+              ],
+              "default": "",
+              "title": "X-Sessao"
+            },
+            "description": "uuid v4 da conversa, gerado pelo front."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Texto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Turno"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Falta o cabeçalho X-Sessao.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Erro"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Corpo inválido (campo vazio, grande demais, valor fora da lista)."
+          },
+          "429": {
+            "description": "Limite por minuto excedido; ver `Retry-After`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Erro"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Erro": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {},
+                "type": "array"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "Erro"
+      },
+      "Feedback": {
+        "properties": {
+          "valor": {
+            "type": "string",
+            "enum": [
+              "errado",
+              "parcial"
+            ],
+            "title": "Valor",
+            "description": "Avaliação da última resposta."
+          },
+          "faltou": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Faltou",
+            "description": "Opcional: o que faltou ou estava errado."
+          }
+        },
+        "type": "object",
+        "required": [
+          "valor"
+        ],
+        "title": "Feedback"
+      },
+      "Opcao": {
+        "properties": {
+          "tabela": {
+            "type": "string",
+            "title": "Tabela",
+            "examples": [
+              "Magias"
+            ]
+          },
+          "trechos": {
+            "type": "integer",
+            "title": "Trechos",
+            "description": "Quantos trechos relevantes há nessa área.",
+            "examples": [
+              7
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "tabela",
+          "trechos"
+        ],
+        "title": "Opcao"
+      },
+      "Pergunta": {
+        "properties": {
+          "texto": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Texto",
+            "description": "O que o jogador digitou.",
+            "examples": [
+              "Qual a CD de Bola de Fogo?"
+            ]
+          },
+          "tabela": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tabela",
+            "description": "Só ao reenviar após `tipo=escolher_tabela`: o `tabela` da opção clicada.",
+            "examples": [
+              null
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "texto"
+        ],
+        "title": "Pergunta"
+      },
+      "Texto": {
+        "properties": {
+          "texto": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Texto",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "Texto"
+      },
+      "Turno": {
+        "properties": {
+          "tipo": {
+            "type": "string",
+            "enum": [
+              "resposta",
+              "saudacao",
+              "escolher_tabela",
+              "feedback_registrado",
+              "feedback_repetido",
+              "arquivado",
+              "erro",
+              "novo",
+              "ficha"
+            ],
+            "title": "Tipo",
+            "description": "`resposta`: mostrar `resposta` (markdown) e `ground`. `saudacao`: mostrar `resposta`. `escolher_tabela`: mostrar `opcoes` como botões e reenviar a MESMA pergunta com `tabela`. `feedback_registrado`/`feedback_repetido`: a mensagem era uma avaliação, não pergunta. `arquivado`: sessão salva (`resumo`). `erro`: mostrar `mensagem`. `novo`: conversa zerada. `ficha`: mostrar `ficha` (e `erros`, se houver)."
+          },
+          "resposta": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resposta",
+            "description": "Markdown; citações no formato `[Tabela > Fonte]`."
+          },
+          "ground": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ground",
+            "description": "Quanto da resposta está citado no livro.",
+            "examples": [
+              "ground: 100% (1/1 citações no contexto)"
+            ]
+          },
+          "recomendacao": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recomendacao",
+            "description": "Lista de poderes recomendados, quando houver."
+          },
+          "opcoes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Opcao"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opcoes"
+          },
+          "mensagem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mensagem"
+          },
+          "valor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valor"
+          },
+          "resumo": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resumo"
+          },
+          "ficha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ficha"
+          },
+          "erros": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Erros"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tipo"
+        ],
+        "title": "Turno",
+        "description": "Resposta de toda rota. O front decide o que mostrar pelo `tipo`."
+      }
+    }
+  }
+}

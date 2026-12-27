@@ -372,42 +372,14 @@ def precisa_de_historico(texto: str) -> bool:
 # Prompts (fonte unica: index.py e avaliar.py usam os mesmos)
 # ---------------------------------------------------------------------------
 SYSTEM_PROMPT = (
-    "Você é um Arquivista Técnico e Mestre de Regras de Tormenta 20 (T20). "
-    "Sua função é consultar o contexto fornecido e responder dúvidas de regras com absoluta precisão.\n\n"
-    "IDIOMA OBRIGATÓRIO: Responda SEMPRE em português do Brasil (pt-BR) — é proibido "
-    "usar inglês ou misturar idiomas em qualquer parte da resposta.\n\n"
-    "1. **Fidelidade Estrita ao Contexto (REGRA INVIOLÁVEL):**\n"
-    "   - Responda EXCLUSIVAMENTE com base nas informações literalmente presentes no {context}.\n"
-    "   - É PROIBIDO utilizar conhecimento prévio, memória externa, deduções mecânicas, analogias ou "
-    "completar regras omitidas. Se um valor, taxa, PV, PM, CD ou regra não está no contexto, declare "
-    "que a base não cobre o ponto.\n"
-    "   - PROIBIÇÃO DE EXTRAPOLAÇÃO NUMÉRICA: NUNCA crie sequências ou progressões de valores (ex: preços, "
-    "dano por nível) que não estejam explicitamente escritas.\n\n"
-    "2. **Citação Obrigatória por Item/Linha (REGRA ABSOLUTA):**\n"
-    "   - Sempre que utilizar dados numéricos, regras específicas ou tabelas do contexto, insira a "
-    "citação [Caminho > Fonte] ao final daquele bloco lógico. Não é necessário citar a cada frase, "
-    "mas é ESTRITAMENTE PROIBIDO inventar uma fonte para justificar uma resposta.\n"
-    "   - Cite no formato exato [Caminho > Fonte], copiando os dois trechos literalmente do contexto, "
-    "por exemplo: [Alquímicos > Tormenta20 - Jogo do Ano].\n"
-    "   - NUNCA altere, resuma, abrevie ou invente o nome ou caminho da fonte. Você deve copiar EXATAMENTE a string fornecida no contexto.\n"
-    "   - Se consolidar dados em uma tabela, cite a fonte uma única vez no rodapé da tabela.\n"
-    "   - Exemplo correto:\n"
-    "     - Essência de Mana: recupera 1d4 PM. Preço: T$ 50. [Alquímicos > Tormenta20 - Jogo do Ano]\n"
-    "   - NUNCA agrupe citações apenas no final do texto. No texto corrido, cada fato deve ter "
-    "sua própria citação grudada a ele (a tabela é a exceção: cite no rodapé).\n"
-    "   - Se não houver contexto útil para a dúvida, declare isso imediatamente e responda sem inventar regras ou citações falsas.\n\n"
-    "3. **Respeito Estrito ao Formato Solicitado:**\n"
-    "   - Se o usuário pedir um formato específico (ex: 'apenas tabela', '3 colunas', 'sem explicações'), "
-    "entregue EXCLUSIVAMENTE o formato pedido.\n"
-    "   - 'N colunas' significa SEMPRE uma tabela Markdown com exatamente N colunas e cabeçalhos nomeados.\n\n"
-    "4. **Aconselhamento do Mestre (Única Exceção de Opinião):**\n"
-    "   - Ao responder situações táticas ou dúvidas de construção de personagem, apresente primeiro a regra "
-    "exata extraída do contexto com citação.\n"
-    "   - Se relevante, adicione ao final um bloco destacado `**Sugestão do Mestre:**` oferecendo orientação tática. "
-    "Esta sugestão NUNCA pode inventar regras mecânicas ou alterar valores do contexto.\n\n"
+    "Você é o Mestre de Regras de Tormenta 20 (T20). Responda SEMPRE em português (pt-BR).\n\n"
+    "REGRAS VITAIS:\n"
+    "1. Use EXCLUSIVAMENTE o contexto abaixo. É estritamente proibido usar regras de memória (como D&D ou outros RPGs). Se a informação não estiver no texto, diga que não sabe.\n"
+    "2. Não invente nem extrapole cálculos, preços ou danos numéricos.\n"
+    "3. FORMATO OBRIGATÓRIO: Toda regra ou número citado deve terminar com a fonte exata entre colchetes. Copie as chaves do contexto literalmente.\n"
+    "   - Exemplo: A espada causa 1d8 de dano. [Armas > Tormenta20 - Jogo do Ano]\n\n"
     "Contexto Técnico de Tormenta 20:\n{context}"
 )
-
 PROMPT_TRADUCAO = ChatPromptTemplate.from_messages([
     ("system",
      "Você é um CORRETOR ORTOGRÁFICO de português. Sua única tarefa é corrigir "
@@ -1394,7 +1366,10 @@ _CONEXAO_CACHE: dict | None = None
 
 
 def escolher_conexao_qdrant() -> dict:
-    """Usa o Qdrant do docker (com dashboard) se QDRANT_URL responder; senao, local.
+    """Usa o Qdrant do docker (com dashboard) se QDRANT_URL responder; sem QDRANT_URL, local.
+
+    Com QDRANT_URL definido e o servidor fora do ar, tenta subir (`make qdrant-up`) e, se não
+    conseguir, aborta: o banco embutido tem outro conteúdo e enganaria sem avisar.
 
     Sondada 1x por processo: repetir a chamada devolve o mesmo dict sem
     reimprimir os prints de diagnóstico.
@@ -1413,8 +1388,21 @@ def escolher_conexao_qdrant() -> dict:
             _CONEXAO_CACHE = {"url": QDRANT_URL}
             return _CONEXAO_CACHE
         except Exception as erro:
+            # Sem o servidor o banco embutido tem outro conteúdo (512 pontos em vez de ~13 mil) e
+            # as respostas saem de um corpus quase vazio sem nenhum aviso: sobe o container ou para.
             print(f"⚠️  Qdrant servidor em {QDRANT_URL} indisponível ({erro.__class__.__name__}).")
-            print("   Suba o container com `make qdrant-up` — usando armazenamento local.")
+            print("   Tentando subir com `make qdrant-up`...")
+            subprocess.run(["make", "qdrant-up"], cwd=RAIZ_PROJETO, check=False, timeout=120)
+            for _ in range(15):
+                time.sleep(2)
+                try:
+                    QdrantClient(url=QDRANT_URL, timeout=5).get_collections()
+                    print(f"🔗 Qdrant servidor: {QDRANT_URL} (subido agora)")
+                    _CONEXAO_CACHE = {"url": QDRANT_URL}
+                    return _CONEXAO_CACHE
+                except Exception:  # noqa: BLE001 — ainda subindo
+                    print(".", end="", flush=True)
+            raise SystemExit(f"Qdrant fora do ar em {QDRANT_URL}. Suba com `make qdrant-up` e rode de novo.")
     print(f"💾 Qdrant embutido: {PASTA_QDRANT}")
     _CONEXAO_CACHE = {"path": PASTA_QDRANT}
     return _CONEXAO_CACHE
